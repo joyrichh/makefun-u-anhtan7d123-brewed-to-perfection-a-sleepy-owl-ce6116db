@@ -1,360 +1,395 @@
 #!/usr/bin/env python3
-"""Sleepy Owl Barista - one storybook picture, drawn with Pillow.
+"""Sleepy owl barista pouring her first latte heart.
 
-A tiny owl in a teal cafe apron, one eye wide and the other half-shut,
-ear tuft flopped and feathers ruffled, pours a ribbon of steamed milk
-from a steel pitcher into an oversized ceramic mug. The latte art lands
-as one huge, hilariously crooked heart: one lobe swollen, the point bent
-sideways. The mug fills the foreground so the gag reads at thumbnail
-size; no text anywhere.
+A single deterministic Pillow illustration, drawn at double size and
+shrunk down so every curve lands smooth. No fonts, no text, no assets:
+the whole cafe is polygons, ellipses and thick polylines.
 
-Deterministic, Pillow only, no network. Writes one 1024x1024 PNG
-(<= 1 MiB) to $MAKEFUN_OUTPUT_DIR/entry.png (default /output).
-If Pillow is unavailable in the sandbox, falls back to the bundled
-entry.png beside this file - the exact output of this drawing code.
+The joke has to read at thumbnail size, so the shapes are deliberately
+oversized: one wide-awake eye, one eye losing the fight, a flopped ear
+tuft, a milk pitcher held high, and a big crooked heart floating on a
+mug that is nearly as tall as the owl.
 """
 
 import math
 import os
 import random
 import shutil
-from pathlib import Path
+import sys
 
-Image = ImageDraw = None  # imported lazily in render()
+CANVAS = 1024
+SCALE = 2
+MAX_BYTES = 1024 * 1024
 
-S = 2  # supersample factor; everything is authored in 1024-space
-W = 1024 * S
-rng = random.Random(20261217)
-
-INK = (84, 52, 32)          # warm brown outline
-WALL_TOP = (252, 238, 214)
-WALL_BOT = (246, 220, 182)
-WOOD = (176, 120, 76)
-WOOD_DARK = (146, 96, 58)
-WOOD_TOP = (198, 142, 92)
-TEAL = (36, 128, 132)
-TEAL_DARK = (26, 100, 106)
-TERRA = (206, 96, 64)
-TERRA_DARK = (172, 74, 48)
-OWL = (146, 104, 72)
-OWL_DARK = (116, 78, 50)
-OWL_LIGHT = (172, 130, 94)
-FACE = (250, 232, 196)
-CREAM = (255, 248, 232)
-MILK = (255, 253, 248)
-COFFEE = (96, 54, 32)
-COFFEE_LIGHT = (128, 76, 44)
-STEEL = (196, 204, 212)
-STEEL_DARK = (150, 160, 172)
-ORANGE = (238, 146, 52)
-PINK = (244, 164, 150)
-SKY = (186, 222, 232)
-SUN = (250, 206, 92)
-
-
-def sc(v):
-    return v * S
-
-
-def box(b):
-    return [sc(b[0]), sc(b[1]), sc(b[2]), sc(b[3])]
+# Warm dawn palette: cream wall, cocoa outlines, teal apron, clay mug.
+INK = (74, 47, 32)
+WALL = (246, 231, 205)
+WALL_SHADE = (238, 216, 182)
+SKY_TOP = (168, 205, 226)
+SKY_LOW = (250, 214, 160)
+SUN = (250, 199, 92)
+CLOUD = (255, 248, 232)
+MOON = (250, 205, 105)
+STAR = (240, 178, 74)
+WOOD = (196, 138, 92)
+WOOD_DARK = (168, 110, 70)
+OWL_BODY = (133, 92, 62)
+OWL_DARK = (104, 68, 44)
+OWL_FACE = (252, 238, 214)
+OWL_BELLY = (243, 222, 188)
+CHEEK = (247, 168, 160)
+BEAK = (240, 145, 58)
+APRON = (24, 122, 128)
+APRON_DARK = (16, 96, 104)
+STEEL = (174, 190, 202)
+STEEL_DARK = (132, 152, 168)
+MILK = (255, 252, 244)
+MILK_EDGE = (205, 226, 238)
+COFFEE = (96, 52, 32)
+CREMA = (150, 92, 54)
+MUG = (205, 96, 66)
+MUG_DARK = (172, 72, 48)
+MUG_LIGHT = (224, 122, 88)
+SLEEVE = (250, 238, 216)
+LAMP = (190, 82, 58)
+GLOW = (252, 226, 168)
 
 
-def pts(p):
-    return [(sc(x), sc(y)) for x, y in p]
+class Pen:
+    """Thin wrapper: author in 1024-space, draw in supersampled space."""
+
+    def __init__(self, draw):
+        self.d = draw
+
+    @staticmethod
+    def b(x0, y0, x1, y1):
+        return [x0 * SCALE, y0 * SCALE, x1 * SCALE, y1 * SCALE]
+
+    @staticmethod
+    def pts(points):
+        return [(x * SCALE, y * SCALE) for x, y in points]
+
+    def ellipse(self, box, fill, outline=None, width=1):
+        self.d.ellipse(self.b(*box), fill=fill, outline=outline,
+                       width=max(1, int(width * SCALE)))
+
+    def rect(self, box, fill, outline=None, width=1):
+        self.d.rectangle(self.b(*box), fill=fill, outline=outline,
+                         width=max(1, int(width * SCALE)))
+
+    def rrect(self, box, radius, fill, outline=None, width=1):
+        self.d.rounded_rectangle(self.b(*box), radius=radius * SCALE,
+                                 fill=fill, outline=outline,
+                                 width=max(1, int(width * SCALE)))
+
+    def poly(self, points, fill, outline=None, width=1):
+        self.d.polygon(self.pts(points), fill=fill)
+        if outline:
+            self.line(points + [points[0]], outline, width, joint="curve")
+
+    def line(self, points, fill, width=3, joint=None):
+        self.d.line(self.pts(points), fill=fill,
+                    width=max(1, int(width * SCALE)), joint=joint)
+        # Round caps: stamp a dot on both ends.
+        r = width / 2
+        for x, y in (points[0], points[-1]):
+            self.ellipse((x - r, y - r, x + r, y + r), fill)
+
+    def arc(self, box, start, end, fill, width=4):
+        self.d.arc(self.b(*box), start, end, fill=fill,
+                   width=max(1, int(width * SCALE)))
+
+    def chord(self, box, start, end, fill, outline=None, width=1):
+        self.d.chord(self.b(*box), start, end, fill=fill, outline=outline,
+                     width=max(1, int(width * SCALE)))
 
 
-class Canvas:
-    def __init__(self):
-        self.img = Image.new("RGB", (W, W), WALL_TOP)
-        self.d = ImageDraw.Draw(self.img, "RGBA")
+def heart_points(cx, cy, size, tilt_degrees=0.0, skew=0.0, squash=1.0):
+    """Parametric heart, tilted and sheared so it looks poured.
 
-    def ellipse(self, b, fill, outline=None, width=0):
-        self.d.ellipse(box(b), fill=fill, outline=outline,
-                       width=sc(width) if width else 1)
-
-    def circle(self, cx, cy, r, fill, outline=None, width=0):
-        self.ellipse([cx - r, cy - r, cx + r, cy + r], fill, outline, width)
-
-    def rrect(self, b, radius, fill, outline=None, width=0):
-        self.d.rounded_rectangle(box(b), radius=sc(radius), fill=fill,
-                                 outline=outline,
-                                 width=sc(width) if width else 1)
-
-    def poly(self, p, fill, outline=None, width=0):
-        self.d.polygon(pts(p), fill=fill)
-        if outline and width:
-            self.d.line(pts(p + [p[0]]), fill=outline, width=sc(width),
-                        joint="curve")
-
-    def line(self, p, fill, width=4):
-        self.d.line(pts(p), fill=fill, width=sc(width), joint="curve")
-        for x, y in (p[0], p[-1]):
-            self.circle(x, y, width / 2, fill)
-
-    def arc(self, b, start, end, fill, width=5):
-        self.d.arc(box(b), start, end, fill=fill, width=sc(width))
-
-
-def gradient_wall(c):
-    for y in range(0, 1024, 4):
-        t = y / 1024
-        col = tuple(int(WALL_TOP[i] + (WALL_BOT[i] - WALL_TOP[i]) * t)
-                    for i in range(3))
-        c.d.rectangle([0, sc(y), W, sc(y + 4)], fill=col)
-
-
-def window(c):
-    # Arched morning window, top-left, behind the owl.
-    c.rrect([56, 120, 356, 470], 60, SKY, INK, 7)
-    c.ellipse([56, 40, 356, 280], SKY, INK, 7)
-    c.d.rectangle(box([60, 170, 352, 466]), fill=SKY)
-    c.line([(206, 52), (206, 466)], INK, 6)
-    c.line([(60, 300), (352, 300)], INK, 6)
-    c.circle(128, 150, 42, SUN, INK, 5)
-    for ang in range(0, 360, 45):
-        x1 = 128 + 54 * math.cos(math.radians(ang))
-        y1 = 150 + 54 * math.sin(math.radians(ang))
-        x2 = 128 + 72 * math.cos(math.radians(ang))
-        y2 = 150 + 72 * math.sin(math.radians(ang))
-        c.line([(x1, y1), (x2, y2)], ORANGE, 6)
-    # small clouds through the panes (kept inside the frame)
-    for cx, cy in ((120, 380), (286, 240)):
-        c.ellipse([cx - 52, cy - 20, cx + 52, cy + 22], CREAM)
-        c.circle(cx - 24, cy - 16, 24, CREAM)
-        c.circle(cx + 22, cy - 20, 28, CREAM)
-    c.line([(60, 300), (352, 300)], INK, 6)
-    c.line([(206, 52), (206, 466)], INK, 6)
-    c.rrect([40, 462, 372, 492], 12, WOOD, INK, 6)
-
-
-def lamp(c):
-    c.line([(852, 0), (852, 96)], INK, 6)
-    c.circle(852, 196, 92, (250, 220, 140, 70))
-    c.poly([(776, 176), (928, 176), (884, 96), (820, 96)], TERRA, INK, 7)
-    c.circle(852, 190, 26, SUN, INK, 5)
-
-
-def counter(c):
-    c.d.rectangle(box([0, 748, 1024, 1024]), fill=WOOD)
-    c.d.rectangle(box([0, 748, 1024, 806]), fill=WOOD_TOP)
-    c.line([(0, 748), (1024, 748)], INK, 7)
-    c.line([(0, 806), (1024, 806)], WOOD_DARK, 5)
-    for x in range(90, 1024, 150):
-        c.line([(x, 820), (x - 24, 1024)], WOOD_DARK, 4)
-    for y in (880, 952):
-        c.line([(0, y), (1024, y)], (160, 108, 66), 3)
-
-
-def crescent(c, cx, cy, r):
-    c.circle(cx, cy, r, SUN, INK, 5)
-    c.circle(cx + r * 0.45, cy - r * 0.25, r * 0.82, (250, 232, 200))
-
-
-def sparkle(c, cx, cy, r, col=SUN):
-    c.poly([(cx, cy - r), (cx + r * 0.28, cy - r * 0.28), (cx + r, cy),
-            (cx + r * 0.28, cy + r * 0.28), (cx, cy + r),
-            (cx - r * 0.28, cy + r * 0.28), (cx - r, cy),
-            (cx - r * 0.28, cy - r * 0.28)], col, INK, 3)
-
-
-def owl(c):
-    cx, cy = 322, 540
-    # shadow + feet on the counter
-    c.ellipse([cx - 150, 736, cx + 150, 776], (120, 80, 48, 90))
-    for fx in (cx - 62, cx + 62):
-        for toe in (-26, 0, 26):
-            c.line([(fx, 724), (fx + toe, 752)], ORANGE, 13)
-    # tail feathers peeking left
-    c.poly([(cx - 128, 640), (cx - 196, 720), (cx - 104, 712)],
-           OWL_DARK, INK, 6)
-    # ear tufts: left upright, right flopped over (sleepy!)
-    c.poly([(cx - 118, 392), (cx - 150, 272), (cx - 52, 344)],
-           OWL, INK, 7)
-    c.poly([(cx + 56, 340), (cx + 168, 300), (cx + 128, 402),
-            (cx + 84, 380)], OWL, INK, 7)
-    # stray ruffled feathers on top
-    for x, y, dx, dy in ((cx - 26, 350, -14, -30), (cx + 8, 344, 2, -34),
-                         (cx + 38, 352, 20, -26)):
-        c.line([(x, y), (x + dx, y + dy)], OWL_DARK, 11)
-    # body
-    c.ellipse([cx - 158, 338, cx + 158, 742], OWL, INK, 8)
-    # belly scallops (ruffled feather rows)
-    for row, yy in enumerate((636, 676, 712)):
-        for xx in range(cx - 96 + row * 22, cx + 100, 44):
-            c.arc([xx - 22, yy - 20, xx + 22, yy + 20], 15, 165,
-                  OWL_LIGHT, 5)
-    # face disc
-    c.ellipse([cx - 126, 356, cx + 126, 586], FACE, INK, 6)
-    # cheeks
-    c.ellipse([cx - 122, 492, cx - 62, 532], PINK)
-    c.ellipse([cx + 62, 492, cx + 122, 532], PINK)
-    # left eye: wide awake-ish, glancing at the mug
-    c.circle(cx - 58, 452, 44, CREAM, INK, 6)
-    c.circle(cx - 44, 458, 19, INK)
-    c.circle(cx - 50, 450, 6, CREAM)
-    # right eye: half-shut, droopy lid, pupil peeking out
-    c.ellipse([cx + 16, 414, cx + 102, 492], CREAM, INK, 6)
-    c.d.pieslice(box([cx + 16, 406, cx + 102, 500]), 180, 360, fill=OWL_LIGHT)
-    c.arc([cx + 16, 414, cx + 102, 492], 180, 360, INK, 6)
-    c.line([(cx + 18, 452), (cx + 100, 446)], INK, 7)
-    c.circle(cx + 66, 472, 12, INK)
-    c.circle(cx + 62, 468, 4, CREAM)
-    for lx in (cx + 30, cx + 58, cx + 86):
-        c.line([(lx, 450), (lx - 4, 466)], INK, 5)
-    # sleepy brow over the droopy eye
-    c.arc([cx + 10, 392, cx + 108, 452], 195, 335, OWL_DARK, 8)
-    # beak, slightly open in a yawn
-    c.poly([(cx - 24, 502), (cx + 24, 502), (cx, 540)], ORANGE, INK, 6)
-    c.ellipse([cx - 13, 528, cx + 13, 556], (120, 58, 44), INK, 4)
-    # apron: teal, straps, pocket, stitching
-    c.poly([(cx - 104, 574), (cx + 104, 574), (cx + 126, 726),
-            (cx - 126, 726)], TEAL, INK, 7)
-    c.line([(cx - 96, 582), (cx - 122, 516)], TEAL_DARK, 15)
-    c.line([(cx + 96, 582), (cx + 122, 516)], TEAL_DARK, 15)
-    c.line([(cx - 104, 574), (cx + 104, 574)], TEAL_DARK, 8)
-    c.rrect([cx - 52, 640, cx + 52, 712], 14, TEAL_DARK, INK, 5)
-    c.line([(cx - 52, 662), (cx + 52, 662)], CREAM, 4)
-    # tiny heart stitched on the pocket - earnest, unlike the latte one
-    hx, hy = cx, 690
-    c.poly([(hx, hy + 14), (hx - 16, hy - 4), (hx - 8, hy - 14),
-            (hx, hy - 6), (hx + 8, hy - 14), (hx + 16, hy - 4)],
-           TERRA, INK, 3)
-    # left wing resting, a bit droopy
-    c.poly([(cx - 140, 560), (cx - 196, 668), (cx - 150, 700),
-            (cx - 104, 624)], OWL_DARK, INK, 7)
-    for i in range(3):
-        c.line([(cx - 150 + i * 14, 600 + i * 8),
-                (cx - 172 + i * 12, 668)], OWL, 5)
-    # right wing stretched out to the pitcher
-    c.poly([(cx + 118, 566), (cx + 238, 478), (cx + 262, 512),
-            (cx + 148, 626)], OWL_DARK, INK, 7)
-    for i in range(3):
-        c.line([(cx + 150 + i * 26, 580 - i * 22),
-                (cx + 196 + i * 24, 540 - i * 20)], OWL, 5)
-
-
-def pitcher_and_milk(c):
-    # steel milk pitcher, tilted toward the mug; spout at lower right
-    body = [(512, 392), (618, 420), (596, 540), (500, 522)]
-    c.poly(body, STEEL, INK, 7)
-    c.poly([(512, 392), (618, 420), (610, 462), (506, 436)],
-           STEEL_DARK)
-    # milk surface in the opening
-    c.ellipse([508, 380, 622, 428], MILK, INK, 6)
-    # spout
-    c.poly([(606, 428), (668, 470), (600, 486)], STEEL, INK, 7)
-    # handle, gripped by the wing tip
-    c.arc([452, 408, 540, 516], 90, 285, STEEL_DARK, 15)
-    c.arc([452, 408, 540, 516], 90, 285, INK, 4)
-    # shine
-    c.line([(532, 448), (524, 506)], CREAM, 10)
-    # milk ribbon arcing from spout into the mug
-    stream = [(652, 472), (676, 520), (692, 566), (700, 612)]
-    c.line(stream, (214, 226, 234), 26)
-    c.line(stream, MILK, 18)
-    for x, y, r in ((664, 500, 7), (706, 548, 6), (684, 588, 5)):
-        c.circle(x, y, r, MILK, (190, 202, 212), 3)
-
-
-def crooked_heart(c, cx, cy):
-    """One huge latte heart, deliberately lopsided: the right lobe is
-    swollen, the whole heart is rotated, and the point bends sideways."""
-    points = []
-    for i in range(140):
-        t = i / 140 * math.tau
+    ``squash`` flattens the vertical axis: latte art lies on the coffee
+    surface, so in this near-side view it must read as a wide, shallow
+    shape inside the mug's ellipse, never as a tall sticker standing up.
+    """
+    tilt = math.radians(tilt_degrees)
+    raw = []
+    for i in range(90):
+        t = 2 * math.pi * i / 90
         x = 16 * math.sin(t) ** 3
         y = (13 * math.cos(t) - 5 * math.cos(2 * t)
              - 2 * math.cos(3 * t) - math.cos(4 * t))
-        if x > 0:
-            x *= 1.32          # swollen right lobe
-        else:
-            x *= 0.78          # pinched left lobe
-        x += 1.8 * max(0.0, -y) / 6   # point bends sideways
-        ang = math.radians(-10)
-        rx = x * math.cos(ang) - y * math.sin(ang)
-        ry = x * math.sin(ang) + y * math.cos(ang)
-        points.append((cx + rx * 6.3, cy - ry * 3.4))  # squash: mug top
-    c.poly(points, CREAM)
-    # a drip escaping the point
-    c.ellipse([cx + 84, cy + 36, cx + 112, cy + 52], CREAM)
-    c.circle(cx + 124, cy + 50, 7, CREAM)
+        raw.append((x / 17.0, -y / 17.0))
+    out = []
+    for x, y in raw:
+        x += skew * y
+        rx = x * math.cos(tilt) - y * math.sin(tilt)
+        ry = x * math.sin(tilt) + y * math.cos(tilt)
+        out.append((cx + rx * size, cy + ry * size * squash))
+    return out
 
 
-def mug(c):
-    # saucer + shadow
-    c.ellipse([512, 922, 972, 986], (120, 80, 48, 90))
-    c.ellipse([528, 900, 956, 972], TEAL_DARK, INK, 7)
-    c.ellipse([576, 912, 908, 958], TEAL)
-    # handle
-    c.arc([838, 688, 1006, 868], -78, 82, TERRA_DARK, 34)
-    c.arc([838, 688, 1006, 868], -78, 82, INK, 5)
-    # body
-    c.poly([(548, 648), (928, 648), (896, 918), (580, 918)],
-           TERRA, INK, 8)
-    c.poly([(548, 648), (640, 648), (624, 918), (580, 918)],
-           (222, 122, 88))
-    # stripe
-    c.poly([(560, 806), (918, 806), (912, 848), (566, 848)], CREAM)
-    c.line([(560, 806), (918, 806)], INK, 4)
-    c.line([(566, 848), (912, 848)], INK, 4)
-    # coffee surface
-    c.ellipse([548, 586, 928, 712], COFFEE, INK, 8)
-    c.ellipse([580, 600, 896, 698], COFFEE_LIGHT)
-    crooked_heart(c, 722, 646)
-    # rim highlight
-    c.arc([548, 586, 928, 712], 150, 250, CREAM, 7)
+def star_points(cx, cy, r):
+    pts = []
+    for i in range(8):
+        ang = math.pi / 2 + i * math.pi / 4
+        rad = r if i % 2 == 0 else r * 0.36
+        pts.append((cx + rad * math.cos(ang), cy - rad * math.sin(ang)))
+    return pts
 
 
-def steam(c):
-    for x, y0 in ((884, 552),):
-        pts_ = [(x + 22 * math.sin((y0 - y) / 46), y)
-                for y in range(y0, y0 - 150, -12)]
-        c.line(pts_, (255, 255, 255, 200), 13)
-        c.line(pts_, (206, 220, 228, 160), 5)
+def cloud(pen, cx, cy, w):
+    pen.ellipse((cx - w * 0.5, cy - w * 0.16, cx + w * 0.5, cy + w * 0.2), CLOUD)
+    pen.ellipse((cx - w * 0.34, cy - w * 0.34, cx + w * 0.05, cy + w * 0.12), CLOUD)
+    pen.ellipse((cx - w * 0.02, cy - w * 0.28, cx + w * 0.36, cy + w * 0.12), CLOUD)
+
+
+def steam_curl(pen, x, y_top, y_bottom, sway):
+    """One lazy S of steam, pale core over a slightly wider soft edge."""
+    pts = []
+    for i in range(41):
+        f = i / 40
+        pts.append((x + sway * math.sin(f * math.pi * 1.6),
+                    y_bottom + (y_top - y_bottom) * f))
+    pen.line(pts, (222, 232, 238), 13, joint="curve")
+    pen.line(pts, (255, 255, 252), 7, joint="curve")
+
+
+def paint_room(pen, img):
+    pen.rect((0, 0, CANVAS, CANVAS), WALL)
+    # Gentle wall shading toward the floor.
+    for i in range(40):
+        f = i / 40
+        tone = tuple(int(WALL[c] + (WALL_SHADE[c] - WALL[c]) * f)
+                     for c in range(3))
+        pen.rect((0, 560 + i * 5, CANVAS, 565 + i * 5), tone)
+
+    # Arched dawn window, upper left: the sun is up, the owl is not.
+    # Arch on top only, flat sill at the bottom: semicircle plus rect.
+    win = (58, 58, 356, 470)
+    arch_cy = win[1] + (win[2] - win[0]) / 2
+    pen.ellipse((win[0] - 10, win[1] - 10, win[2] + 10,
+                 win[1] + (win[2] - win[0]) + 10), INK)
+    pen.rect((win[0] - 10, arch_cy, win[2] + 10, win[3] + 10), INK)
+    # Sky gradient clipped by hand: horizontal bands inside the arch.
+    from PIL import Image, ImageDraw
+    mask = Image.new("L", img.size, 0)
+    md = ImageDraw.Draw(mask)
+    md.ellipse([win[0] * SCALE, win[1] * SCALE, win[2] * SCALE,
+                (win[1] + win[2] - win[0]) * SCALE], fill=255)
+    md.rectangle([win[0] * SCALE, arch_cy * SCALE,
+                  win[2] * SCALE, win[3] * SCALE], fill=255)
+    sky = Image.new("RGB", img.size, SKY_TOP)
+    sd = ImageDraw.Draw(sky)
+    for i in range(120):
+        f = i / 120
+        tone = tuple(int(SKY_TOP[c] + (SKY_LOW[c] - SKY_TOP[c]) * f)
+                     for c in range(3))
+        y = (win[1] + f * (win[3] - win[1])) * SCALE
+        sd.rectangle([0, y, img.size[0], y + 8 * SCALE], fill=tone)
+    img.paste(sky, (0, 0), mask)
+    # Sun with short rays, low clouds drifting past.
+    pen.ellipse((104, 104, 196, 196), SUN, INK, 5)
+    for ang in range(0, 360, 45):
+        a = math.radians(ang)
+        pen.line([(150 + 58 * math.cos(a), 150 + 58 * math.sin(a)),
+                  (150 + 76 * math.cos(a), 150 + 76 * math.sin(a))],
+                 (238, 150, 62), 6)
+    cloud(pen, 268, 228, 118)
+    cloud(pen, 142, 372, 104)
+    # Window frame cross and sill.
+    pen.line([(207, 62), (207, 468)], INK, 6)
+    pen.line([(60, 300), (354, 300)], INK, 6)
+    pen.rrect((40, 462, 374, 492), 14, WOOD_DARK, INK, 5)
+
+    # Leftover night in the top middle: crescent moon and sleepy stars.
+    pen.ellipse((428, 118, 500, 190), MOON, INK, 5)
+    pen.ellipse((452, 106, 516, 182), WALL)
+    for cx, cy, r in ((560, 108, 20), (650, 196, 15), (508, 300, 13),
+                      (958, 548, 17)):
+        pen.poly(star_points(cx, cy, r), STAR, INK, 3)
+
+    # Pendant lamp, upper right, light pooling in fading rings.
+    for shrink, tone in ((0, (249, 235, 196)), (34, (251, 231, 182)),
+                         (68, GLOW)):
+        pen.ellipse((756 + shrink, 96 + shrink, 1006 - shrink,
+                     346 - shrink), tone)
+    pen.line([(881, 0), (881, 96)], INK, 6)
+    pen.poly([(806, 186), (956, 186), (916, 96), (846, 96)], LAMP, INK, 6)
+    pen.ellipse((852, 168, 910, 226), SUN, INK, 5)
+
+    # Counter the owl stands on, panelled front below.
+    pen.rect((0, 748, CANVAS, 792), WOOD, INK, 5)
+    pen.rect((0, 792, CANVAS, CANVAS), WOOD_DARK)
+    for x in range(96, CANVAS, 128):
+        pen.line([(x, 800), (x - 18, CANVAS)], (146, 92, 56), 4)
+    pen.line([(0, 884), (CANVAS, 884)], (146, 92, 56), 4)
+    pen.ellipse((120, 742, 520, 786), (176, 118, 76))  # owl contact shadow
+
+
+def paint_mug(pen):
+    """The oversized mug first, so the milk stream can land on it."""
+    pen.ellipse((528, 922, 976, 986), (150, 94, 58))          # shadow
+    pen.ellipse((540, 908, 964, 980), APRON, INK, 6)          # saucer
+    pen.ellipse((596, 926, 908, 964), APRON_DARK)
+    # Handle behind the body.
+    pen.arc((856, 668, 1012, 862), -72, 78, MUG_DARK, 34)
+    pen.arc((856, 668, 1012, 862), -72, 78, INK, 3)
+    # Body: slightly tapered, rounded foot.
+    pen.poly([(548, 622), (928, 622), (902, 918), (576, 918)], MUG, INK, 6)
+    pen.poly([(548, 622), (636, 622), (622, 918), (576, 918)], MUG_LIGHT)
+    pen.rrect((560, 800, 916, 856), 10, SLEEVE, INK, 5)       # sleeve band
+    # Coffee surface with a crema ring.
+    pen.ellipse((540, 566, 936, 680), MUG_DARK, INK, 6)
+    pen.ellipse((556, 576, 920, 670), COFFEE)
+    pen.ellipse((574, 584, 902, 662), CREMA)
+    pen.ellipse((592, 590, 884, 656), COFFEE)
+    # The crooked heart: wide and shallow on the surface, tilted and
+    # sheared, tip dragged off-centre toward the lower-left rim.
+    pen.poly(heart_points(742, 614, 132, tilt_degrees=-10, skew=0.20,
+                          squash=0.42), MILK)
+    pen.poly(heart_points(736, 611, 98, tilt_degrees=-10, skew=0.20,
+                          squash=0.42), (252, 240, 220))
+    pen.ellipse((826, 646, 852, 662), MILK)                   # stray dots
+    pen.ellipse((858, 652, 876, 664), MILK)
+    pen.ellipse((620, 640, 640, 652), MILK)
+    # Steam curls rising off the surface.
+    steam_curl(pen, 884, 402, 560, 26)
+    steam_curl(pen, 612, 452, 556, 18)
+
+
+def paint_owl(pen):
+    # Ear tufts: left one alert, right one flopped clean over, tip down.
+    pen.poly([(196, 372), (168, 252), (286, 330)], OWL_DARK, INK, 6)
+    pen.poly([(392, 322), (516, 330), (446, 402)], OWL_DARK, INK, 6)
+    pen.poly([(446, 402), (516, 330), (500, 428)], OWL_BODY, INK, 5)
+    # Three stray head feathers between the tufts.
+    for x0, x1 in ((300, 286), (338, 338), (376, 392)):
+        pen.line([(x0, 330), (x1, 292)], OWL_DARK, 9)
+    # Round body and paler belly.
+    pen.ellipse((158, 316, 492, 756), OWL_BODY, INK, 7)
+    pen.ellipse((222, 520, 428, 742), OWL_BELLY)
+    # Tail feathers peeking out at the lower left.
+    pen.poly([(176, 640), (112, 726), (206, 720)], OWL_DARK, INK, 5)
+    # Left wing hanging limp with sleep.
+    pen.poly([(196, 540), (118, 682), (196, 716), (238, 586)],
+             OWL_DARK, INK, 6)
+    for i in range(3):
+        pen.line([(168 + i * 22, 606), (150 + i * 22, 672)],
+                 (84, 54, 36), 5)
+    # Face disc.
+    pen.ellipse((196, 344, 458, 580), OWL_FACE, INK, 5)
+    pen.ellipse((208, 506, 282, 552), CHEEK)
+    pen.ellipse((380, 506, 454, 552), CHEEK)
+    # Wide-awake left eye.
+    pen.ellipse((228, 398, 322, 500), (255, 255, 255), INK, 6)
+    pen.ellipse((258, 432, 306, 486), INK)
+    pen.ellipse((266, 438, 284, 458), (255, 255, 255))
+    pen.arc((230, 382, 320, 452), 200, 330, INK, 7)           # raised brow
+    # Right eye losing: lid dragged more than halfway down, lashes low.
+    pen.ellipse((344, 404, 434, 496), (255, 255, 255), INK, 6)
+    pen.ellipse((372, 440, 414, 488), INK)
+    pen.ellipse((380, 446, 394, 462), (255, 255, 255))
+    pen.chord((340, 396, 438, 500), 180, 360, OWL_BODY, INK, 5)
+    pen.line([(346, 452), (432, 446)], INK, 7)
+    for x in (362, 390, 416):
+        pen.line([(x, 452), (x - 4, 470)], INK, 5)
+    pen.arc((346, 392, 436, 462), 195, 345, INK, 7)           # droopy brow
+    # Small beak and a tiny yawn underneath it.
+    pen.poly([(306, 500), (352, 500), (329, 534)], BEAK, INK, 5)
+    pen.ellipse((316, 534, 342, 562), (122, 62, 48), INK, 4)
+    # Teal apron: straps over the shoulders, pocket with a stitched heart.
+    pen.line([(228, 540), (258, 606)], APRON_DARK, 16)
+    pen.line([(432, 540), (402, 606)], APRON_DARK, 16)
+    pen.poly([(226, 592), (434, 592), (456, 744), (204, 744)],
+             APRON, INK, 6)
+    pen.line([(226, 592), (434, 592)], APRON_DARK, 8)
+    pen.rrect((282, 646, 380, 718), 16, APRON_DARK, INK, 5)
+    pen.line([(282, 666), (380, 666)], SLEEVE, 4)
+    pen.poly(heart_points(331, 692, 17), (226, 104, 82))
+    # Orange feet gripping the counter edge.
+    for cx in (262, 398):
+        for dx in (-26, 0, 26):
+            pen.line([(cx, 742), (cx + dx, 772)], BEAK, 13)
+    # Raised right wing reaching for the pitcher.
+    pen.poly([(428, 566), (566, 486), (606, 544), (470, 640)],
+             OWL_DARK, INK, 6)
+    for i in range(3):
+        pen.line([(478 + i * 30, 592 - i * 22), (516 + i * 30, 624 - i * 22)],
+                 (84, 54, 36), 5)
+
+
+def paint_pitcher_and_stream(pen):
+    # Milk stream first (behind the spout lip, in front of the mug).
+    stream = [(664, 470), (692, 528), (706, 584), (708, 622)]
+    pen.line(stream, MILK_EDGE, 30, joint="curve")
+    pen.line(stream, MILK, 21, joint="curve")
+    for x, y, r in ((640, 520, 8), (736, 548, 7), (676, 600, 6)):
+        pen.ellipse((x - r, y - r, x + r, y + r), MILK, MILK_EDGE, 3)
+    pen.ellipse((682, 612, 738, 634), MILK)                   # splash pool
+    # Pitcher body, tipped toward the mug.
+    pen.arc((452, 404, 548, 516), 96, 268, STEEL_DARK, 20)    # handle
+    pen.arc((452, 404, 548, 516), 96, 268, INK, 3)
+    pen.poly([(516, 398), (628, 384), (644, 536), (532, 552)],
+             STEEL, INK, 6)
+    pen.poly([(606, 410), (676, 452), (620, 486)], STEEL, INK, 6)  # spout
+    pen.ellipse((512, 366, 634, 420), STEEL_DARK, INK, 6)     # rim
+    pen.ellipse((526, 374, 620, 412), MILK)                   # milk surface
+    pen.line([(548, 438), (556, 518)], (240, 248, 252), 12)   # highlight
+    # Wing tip wrapped over the pitcher base, holding on.
+    pen.poly([(540, 516), (612, 500), (622, 548), (552, 562)],
+             OWL_DARK, INK, 5)
+
+
+def add_grain(img):
+    """A whisper of deterministic paper grain so flat fills feel printed."""
+    from PIL import Image, ImageDraw
+    rng = random.Random(20261217)
+    layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    for _ in range(2600):
+        x = rng.randrange(img.size[0])
+        y = rng.randrange(img.size[1])
+        tone = (120, 84, 52, 14) if rng.random() < 0.5 else (255, 250, 238, 16)
+        d.ellipse([x, y, x + 3, y + 3], fill=tone)
+    return Image.alpha_composite(img.convert("RGBA"), layer).convert("RGB")
 
 
 def render():
-    global Image, ImageDraw
-    from PIL import Image as PILImage, ImageDraw as PILDraw
-    Image, ImageDraw = PILImage, PILDraw
-
-    c = Canvas()
-    gradient_wall(c)
-    window(c)
-    lamp(c)
-    crescent(c, 452, 168, 34)
-    sparkle(c, 540, 120, 20)
-    sparkle(c, 640, 210, 15)
-    counter(c)
-    owl(c)
-    mug(c)
-    pitcher_and_milk(c)
-    steam(c)
-    sparkle(c, 962, 560, 18)
-    sparkle(c, 500, 300, 14)
-
-    img = c.img.resize((1024, 1024), Image.LANCZOS)
-    return img
+    from PIL import Image, ImageDraw
+    img = Image.new("RGB", (CANVAS * SCALE, CANVAS * SCALE), WALL)
+    pen = Pen(ImageDraw.Draw(img))
+    paint_room(pen, img)
+    paint_mug(pen)
+    paint_owl(pen)
+    paint_pitcher_and_stream(pen)
+    img = add_grain(img)
+    return img.resize((CANVAS, CANVAS), Image.LANCZOS)
 
 
-def deliver() -> Path:
-    out_dir = Path(os.environ.get("MAKEFUN_OUTPUT_DIR", "/output"))
-    out_dir.mkdir(parents=True, exist_ok=True)
-    target = out_dir / "entry.png"
+def main():
+    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
+    os.makedirs(out_dir, exist_ok=True)
+    out_path = os.path.join(out_dir, "entry.png")
     try:
-        img = render()
+        image = render()
     except ImportError:
-        bundled = Path(__file__).resolve().parent / "entry.png"
-        shutil.copyfile(bundled, target)
-    else:
-        assert img.size == (1024, 1024), f"image is {img.size}, gate 1024x1024"
-        img.save(target, format="PNG", optimize=True)
-    size = target.stat().st_size
-    assert 0 < size <= 1_048_576, f"entry.png is {size} bytes, gate 1 MiB"
-    return target
+        # Sandbox without Pillow: ship the bundled render sitting next
+        # to this file instead of failing the whole entry.
+        bundled = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                               "entry.png")
+        if os.path.abspath(bundled) != os.path.abspath(out_path):
+            shutil.copyfile(bundled, out_path)
+        size = os.path.getsize(out_path)
+        assert 0 < size <= MAX_BYTES, f"bundled entry.png is {size} bytes"
+        print(f"copied bundled entry.png -> {out_path} ({size} bytes)")
+        return 0
+    image.save(out_path, format="PNG", optimize=True)
+    assert image.size == (CANVAS, CANVAS), f"unexpected size {image.size}"
+    size = os.path.getsize(out_path)
+    assert 0 < size <= MAX_BYTES, f"entry.png is {size} bytes, over 1 MiB"
+    print(f"wrote {out_path}: {image.size[0]}x{image.size[1]}, {size} bytes")
+    return 0
 
 
 if __name__ == "__main__":
-    written = deliver()
-    print(f"Wrote {written} ({written.stat().st_size} bytes, gate 1048576)")
+    sys.exit(main())
